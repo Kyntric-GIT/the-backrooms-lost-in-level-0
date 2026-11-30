@@ -1,0 +1,409 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>THE BACKROOMS: LOST IN LEVEL 0</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;background:#17150e;font-family:Arial,sans-serif;color:white}
+canvas{display:block}
+#menu{
+ position:fixed;inset:0;z-index:5;
+ display:flex;align-items:center;justify-content:center;
+ flex-direction:column;text-align:center;
+ background:linear-gradient(#17150ebd,#17150ef5);
+}
+h1{font-size:clamp(35px,7vw,75px);letter-spacing:7px;color:#e5d58b;text-shadow:0 0 25px #c4a94b}
+.subtitle{color:#c5bd99;letter-spacing:4px}
+button{
+ background:#b49b4d;color:#17150e;border:0;
+ padding:15px 35px;font-size:17px;font-weight:bold;
+ cursor:pointer;margin:12px;border-radius:3px;
+}
+button:hover{background:#e5d58b}
+#hud{position:fixed;inset:0;pointer-events:none;display:none;z-index:2}
+.status{position:absolute;left:22px;bottom:22px;background:#111a;padding:14px;width:210px;border:1px solid #aaa4}
+.bar{height:9px;background:#333;margin:7px 0 12px}
+.fill{height:100%;width:100%;background:#d5c16a}
+#battery{background:#b8d77b}
+#objective{position:absolute;top:20px;left:50%;transform:translateX(-50%);background:#1119;padding:12px 20px;text-align:center}
+#message{position:absolute;bottom:25%;left:50%;transform:translateX(-50%);background:#111c;padding:12px 20px;opacity:0;transition:opacity .3s}
+#crosshair{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:22px}
+#pause{display:none;position:fixed;inset:0;background:#000b;z-index:4;align-items:center;justify-content:center;flex-direction:column}
+#hint{color:#aaa;font-size:13px;line-height:1.8}
+</style>
+</head>
+<body>
+
+<div id="menu">
+ <h1>THE BACKROOMS</h1>
+ <div class="subtitle">LOST IN LEVEL 0</div>
+ <p>You don't remember how you got here.</p>
+ <p>Find the exit. Don't get caught.</p>
+ <button id="play">ENTER LEVEL 0</button>
+ <div id="hint">WASD - MOVE | SHIFT - SPRINT<br>F - FLASHLIGHT | E - INTERACT<br>MOUSE - LOOK | ESC - PAUSE</div>
+</div>
+
+<div id="hud">
+ <div id="objective">OBJECTIVE: Find the exit</div>
+ <div id="crosshair">+</div>
+ <div class="status">
+  <div>STAMINA</div>
+  <div class="bar"><div id="stamina" class="fill"></div></div>
+  <div>FLASHLIGHT BATTERY</div>
+  <div class="bar"><div id="battery" class="fill"></div></div>
+  <div id="notes">NOTES: 0 / 3</div>
+ </div>
+ <div id="message"></div>
+</div>
+
+<div id="pause">
+ <h1>PAUSED</h1>
+ <button id="resume">RESUME</button>
+ <button id="restart">RESTART</button>
+</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xaaa16c);
+scene.fog = new THREE.FogExp2(0xaaa16c,0.025);
+
+const camera = new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.1,100);
+camera.position.set(0,1.7,0);
+
+const renderer = new THREE.WebGLRenderer({antialias:false});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+renderer.shadowMap.enabled=false;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+
+const clock = new THREE.Clock();
+const player = new THREE.Vector3(0,1.7,0);
+const velocity = new THREE.Vector3();
+const keys = {};
+let yaw=0,pitch=0;
+let stamina=100,battery=100;
+let flashlightOn=true;
+let playing=false,paused=false,won=false;
+let collected=0;
+let messageTimer=0;
+
+const walls=[];
+const decorations=[];
+const collectibles=[];
+const worldGroup=new THREE.Group();
+scene.add(worldGroup);
+
+const wallMat=new THREE.MeshStandardMaterial({color:0xc5b56f,roughness:1});
+const floorMat=new THREE.MeshStandardMaterial({color:0x81734d,roughness:1});
+const ceilingMat=new THREE.MeshStandardMaterial({color:0xc6bd91,roughness:1});
+const trimMat=new THREE.MeshStandardMaterial({color:0x99834c});
+const lightMat=new THREE.MeshBasicMaterial({color:0xffefbb});
+
+function wall(x,z,w,d){
+ const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,4,d),wallMat);
+ mesh.position.set(x,2,z);
+ worldGroup.add(mesh);
+ walls.push({x,z,w,d});
+}
+
+function roomTile(x,z){
+ const floor=new THREE.Mesh(new THREE.BoxGeometry(8,.2,8),floorMat);
+ floor.position.set(x,-.1,z);
+ worldGroup.add(floor);
+ const ceiling=new THREE.Mesh(new THREE.BoxGeometry(8,.2,8),ceilingMat);
+ ceiling.position.set(x,4,z);
+ worldGroup.add(ceiling);
+}
+
+function lamp(x,z){
+ const lampMesh=new THREE.Mesh(new THREE.BoxGeometry(1.3,.08,.5),lightMat);
+ lampMesh.position.set(x,3.85,z);
+ worldGroup.add(lampMesh);
+ const light=new THREE.PointLight(0xffe6a3,13,10);
+ light.position.set(x,3.6,z);
+ worldGroup.add(light);
+}
+
+function note(x,z){
+ const mesh=new THREE.Mesh(
+  new THREE.BoxGeometry(.45,.02,.55),
+  new THREE.MeshStandardMaterial({color:0xe8dfb8})
+ );
+ mesh.position.set(x,.15,z);
+ mesh.rotation.x=-Math.PI/2;
+ scene.add(mesh);
+ collectibles.push(mesh);
+}
+
+function buildMaze(){
+ // A connected, looping grid of rooms and corridors.
+ const size=9;
+ for(let x=-4;x<=4;x++){
+  for(let z=-4;z<=4;z++){
+   const px=x*8,pz=z*8;
+   roomTile(px,pz);
+
+   // Outer boundary
+   if(x===-4)wall(px-4,pz,0.35,8);
+   if(x===4)wall(px+4,pz,0.35,8);
+   if(z===-4)wall(px,pz-4,8,0.35);
+   if(z===4)wall(px,pz+4,8,0.35);
+
+   // Internal walls with door-sized gaps
+   if(x<4 && Math.random()>.27){
+    const offset=(Math.random()-.5)*2;
+    wall(px+4,pz+offset,0.35,5);
+   }
+   if(z<4 && Math.random()>.27){
+    const offset=(Math.random()-.5)*2;
+    wall(px+offset,pz+4,5,0.35);
+   }
+
+   if(Math.random()>.2)lamp(px,pz);
+  }
+ }
+
+ // Three clues
+ note(15,15);
+ note(-17,7);
+ note(23,-23);
+}
+buildMaze();
+
+const ambient=new THREE.AmbientLight(0x77704b,.8);
+scene.add(ambient);
+
+const flashlight=new THREE.SpotLight(0xffedc0,35,24,Math.PI/6,.5,1);
+camera.add(flashlight);
+flashlight.position.set(0,0,0);
+flashlight.target.position.set(0,0,-1);
+camera.add(flashlight.target);
+scene.add(camera);
+
+const creature=new THREE.Group();
+const body=new THREE.Mesh(
+ new THREE.CapsuleGeometry(.45,.9,4,8),
+ new THREE.MeshStandardMaterial({color:0x24201c,roughness:1})
+);
+body.position.y=1;
+creature.add(body);
+
+const eyeMat=new THREE.MeshBasicMaterial({color:0xe5c96b});
+for(const x of [-.18,.18]){
+ const eye=new THREE.Mesh(new THREE.SphereGeometry(.055,8,8),eyeMat);
+ eye.position.set(x,1.55,-.38);
+ creature.add(eye);
+}
+creature.position.set(24,0,-24);
+scene.add(creature);
+
+let creatureActive=false;
+let creatureSpeed=1.5;
+
+function message(text){
+ const el=document.getElementById('message');
+ el.textContent=text;
+ el.style.opacity=1;
+ messageTimer=2.5;
+}
+
+function collides(x,z){
+ const radius=.4;
+ for(const w of walls){
+  if(Math.abs(x-w.x)<w.w/2+radius &&
+     Math.abs(z-w.z)<w.d/2+radius)return true;
+ }
+ return false;
+}
+
+function move(dx,dz){
+ const nx=player.x+dx;
+ if(!collides(nx,player.z))player.x=nx;
+ const nz=player.z+dz;
+ if(!collides(player.x,nz))player.z=nz;
+}
+
+function reset(){
+ player.set(0,1.7,0);
+ yaw=0;pitch=0;
+ stamina=100;battery=100;
+ collected=0;
+ won=false;
+ creatureActive=false;
+ creature.position.set(24,0,-24);
+ for(const item of collectibles)item.visible=true;
+ document.getElementById('notes').textContent='NOTES: 0 / 3';
+ document.getElementById('objective').textContent='OBJECTIVE: Find 3 notes';
+ message('You woke up in Level 0...');
+}
+
+function start(){
+ reset();
+ playing=true;paused=false;
+ document.getElementById('menu').style.display='none';
+ document.getElementById('pause').style.display='none';
+ document.getElementById('hud').style.display='block';
+ renderer.domElement.requestPointerLock();
+}
+
+document.getElementById('play').onclick=start;
+document.getElementById('resume').onclick=()=>{
+ paused=false;
+ document.getElementById('pause').style.display='none';
+ renderer.domElement.requestPointerLock();
+};
+document.getElementById('restart').onclick=start;
+
+document.addEventListener('pointerlockchange',()=>{
+ if(playing && document.pointerLockElement!==renderer.domElement){
+  paused=true;
+  document.getElementById('pause').style.display='flex';
+ }
+});
+
+document.addEventListener('mousemove',e=>{
+ if(document.pointerLockElement!==renderer.domElement)return;
+ yaw-=e.movementX*.002;
+ pitch-=e.movementY*.002;
+ pitch=Math.max(-1.45,Math.min(1.45,pitch));
+});
+
+document.addEventListener('keydown',e=>{
+ keys[e.code]=true;
+ if(e.code==='KeyF'){
+  flashlightOn=!flashlightOn;
+  flashlight.visible=flashlightOn && battery>0;
+  message(flashlightOn?'Flashlight ON':'Flashlight OFF');
+ }
+ if(e.code==='KeyE')interact();
+});
+document.addEventListener('keyup',e=>keys[e.code]=false);
+
+function interact(){
+ let nearest=null,dist=2;
+ for(const item of collectibles){
+  if(!item.visible)continue;
+  const d=item.position.distanceTo(player);
+  if(d<dist){nearest=item;dist=d;}
+ }
+ if(nearest){
+  nearest.visible=false;
+  collected++;
+  document.getElementById('notes').textContent='NOTES: '+collected+' / 3';
+  message('You found a mysterious note.');
+  if(collected===3){
+   creatureActive=true;
+   document.getElementById('objective').textContent='OBJECTIVE: Find the exit';
+   message('Something has noticed you...');
+  }
+ }
+}
+
+function update(dt){
+ if(!playing||paused||won)return;
+
+ camera.rotation.order='YXZ';
+ camera.rotation.y=yaw;
+ camera.rotation.x=pitch;
+
+ const forward=new THREE.Vector3(-Math.sin(yaw),0,-Math.cos(yaw));
+ const right=new THREE.Vector3(Math.cos(yaw),0,-Math.sin(yaw));
+ const direction=new THREE.Vector3();
+
+ if(keys.KeyW)direction.add(forward);
+ if(keys.KeyS)direction.sub(forward);
+ if(keys.KeyD)direction.add(right);
+ if(keys.KeyA)direction.sub(right);
+
+ const moving=direction.lengthSq()>0;
+ if(moving)direction.normalize();
+
+ const sprint=keys.ShiftLeft||keys.ShiftRight;
+ let speed=3.2;
+
+ if(sprint&&moving&&stamina>0){
+  speed=5.6;
+  stamina=Math.max(0,stamina-25*dt);
+ }else{
+  stamina=Math.min(100,stamina+15*dt);
+ }
+
+ move(direction.x*speed*dt,direction.z*speed*dt);
+
+ camera.position.copy(player);
+
+ if(flashlightOn&&battery>0){
+  battery=Math.max(0,battery-1.1*dt);
+  flashlight.intensity=35;
+ }else{
+  flashlight.intensity=0;
+ }
+ if(battery<=0)flashlight.visible=false;
+
+ document.getElementById('stamina').style.width=stamina+'%';
+ document.getElementById('battery').style.width=battery+'%';
+
+ if(messageTimer>0){
+  messageTimer-=dt;
+  if(messageTimer<=0)document.getElementById('message').style.opacity=0;
+ }
+
+ // Collect notes by walking close to them
+ for(const item of collectibles){
+  if(item.visible&&item.position.distanceTo(player)<1.2){
+   item.visible=false;
+   collected++;
+   document.getElementById('notes').textContent='NOTES: '+collected+' / 3';
+   message('You found a note. Press E to remember it.');
+   if(collected===3){
+    creatureActive=true;
+    document.getElementById('objective').textContent='OBJECTIVE: Find the exit';
+    message('A distant sound echoes through the halls...');
+   }
+  }
+ }
+
+ // Creature pursuit
+ if(creatureActive){
+  const dx=player.x-creature.position.x;
+  const dz=player.z-creature.position.z;
+  const distance=Math.sqrt(dx*dx+dz*dz);
+  if(distance>0.01){
+   creature.position.x+=dx/distance*creatureSpeed*dt;
+   creature.position.z+=dz/distance*creatureSpeed*dt;
+   creature.lookAt(player.x,1,player.z);
+  }
+  if(distance<1.5){
+   playing=false;
+   document.exitPointerLock();
+   document.getElementById('menu').style.display='flex';
+   document.getElementById('hud').style.display='none';
+   document.querySelector('#menu h1').textContent='YOU WERE FOUND';
+   document.querySelector('#menu p').textContent='The maze is still waiting.';
+   document.getElementById('play').textContent='TRY AGAIN';
+  }
+ }
+}
+
+function animate(){
+ requestAnimationFrame(animate);
+ const dt=Math.min(clock.getDelta(),.05);
+ update(dt);
+ renderer.render(scene,camera);
+}
+animate();
+
+window.addEventListener('resize',()=>{
+ camera.aspect=innerWidth/innerHeight;
+ camera.updateProjectionMatrix();
+ renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
